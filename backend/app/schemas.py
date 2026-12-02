@@ -1,7 +1,10 @@
+import re
 from datetime import date, datetime
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+TIME_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
 class MedicationType(str, Enum):
@@ -45,11 +48,11 @@ class AlertCategory(str, Enum):
 
 class PatientProfileContext(BaseModel):
     id: int | None = None
-    nome: str = "Eu"
+    nome: str = Field(default="Eu", min_length=1, max_length=120)
     parentesco: KinshipType = KinshipType.PROPRIO
-    idade: int | None = None
-    pesoKg: float | None = None
-    condicaoClinica: str | None = None
+    idade: int | None = Field(default=None, ge=0, le=130)
+    pesoKg: float | None = Field(default=None, gt=0, le=400)
+    condicaoClinica: str | None = Field(default=None, max_length=200)
 
 
 class MedicationBulaSummary(BaseModel):
@@ -65,27 +68,35 @@ class MedicationBulaSummary(BaseModel):
 
 
 class MedicationCreate(BaseModel):
-    profileId: int = 1
-    perfilNome: str = "Eu"
+    profileId: int = Field(default=1, ge=1)
+    perfilNome: str = Field(default="Eu", min_length=1, max_length=120)
     nome: str = Field(min_length=1, max_length=160)
     dosagem: str = Field(min_length=1, max_length=100)
-    corIdentificacao: str | None = "#2563eb"
+    corIdentificacao: str | None = Field(default="#2563eb", max_length=20)
     unidade: MedicationUnit = MedicationUnit.COMPRIMIDO
-    quantidadePorDose: float = Field(default=1.0, gt=0)
+    quantidadePorDose: float = Field(default=1.0, gt=0, le=1000)
     origemPrescricao: PrescriptionOrigin = PrescriptionOrigin.ESPECIALIZADO
-    condicaoTratamento: str | None = None
+    condicaoTratamento: str | None = Field(default=None, max_length=200)
     tipo: MedicationType
     controlado: bool
     tipoReceita: PrescriptionType
     intervaloHoras: int = Field(gt=0, le=24 * 30)
-    horarios: list[str] = Field(default_factory=list)
-    duracaoDias: int | None = Field(default=None, gt=0)
+    horarios: list[str] = Field(default_factory=list, max_length=24)
+    duracaoDias: int | None = Field(default=None, gt=0, le=3650)
     estoqueAtual: float = Field(ge=0)
     estoqueTotal: float = Field(ge=0)
     alertaEstoqueMinimo: float = Field(ge=0)
     dataInicio: date
     ativo: bool = True
     resumoBula: MedicationBulaSummary | None = None
+
+    @field_validator("horarios")
+    @classmethod
+    def validate_horarios(cls, value: list[str]) -> list[str]:
+        for slot in value:
+            if not TIME_HHMM_RE.match(slot.strip()):
+                raise ValueError(f"Horário inválido '{slot}'. Use o formato HH:MM (00:00 a 23:59).")
+        return [slot.strip() for slot in value]
 
 
 class MedicationResponse(MedicationCreate):
@@ -130,11 +141,12 @@ class RecipeScanResponse(BaseModel):
 
 
 class BoxScanResponse(BaseModel):
+    identificado: bool = True
     nome: str
     dosagem: str
     unidade: MedicationUnit = MedicationUnit.COMPRIMIDO
     quantidadePorDoseSugerida: float = 1.0
-    quantidadeComprimidos: int = Field(gt=0)
+    quantidadeComprimidos: int = Field(ge=0)
     controlado: bool
     tipoReceita: PrescriptionType
     origemSugerida: PrescriptionOrigin = PrescriptionOrigin.ESPECIALIZADO

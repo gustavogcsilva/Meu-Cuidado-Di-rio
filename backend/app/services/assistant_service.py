@@ -631,7 +631,35 @@ async def scan_medication_box(
     profile = _match_medication_profile(combined_signal)
 
     if profile is None:
-        profile = MEDICATION_KNOWLEDGE_BASE["clonazepam"]
+        return BoxScanResponse(
+            identificado=False,
+            nome="",
+            dosagem="",
+            unidade=MedicationUnit.COMPRIMIDO,
+            quantidadePorDoseSugerida=1.0,
+            quantidadeComprimidos=0,
+            controlado=False,
+            tipoReceita=PrescriptionType.SIMPLES,
+            origemSugerida=PrescriptionOrigin.EMERGENCIA,
+            condicaoSugerida=perfil.condicaoClinica if perfil and perfil.condicaoClinica else None,
+            tipoSugerido=MedicationType.TEMPORARIO,
+            intervaloHorasSugerido=8,
+            horariosSugeridos=["08:00"],
+            alertaEstoqueMinimoSugerido=5,
+            confianca=0.0,
+            resumoBula=MedicationBulaSummary(
+                paraQueServe=(
+                    "Não foi possível identificar o medicamento automaticamente na imagem enviada. "
+                    "Preencha o nome, dosagem e posologia manualmente conferindo a receita médica."
+                ),
+                alertasPrincipais=[
+                    "Baixa confiança na leitura automática: revise todos os campos manualmente antes de salvar.",
+                ],
+                interacoes=[],
+                efeitosColaterais=[],
+                tarja="Não identificado — preenchimento manual obrigatório",
+            ),
+        )
 
     qty_match = re.search(
         r"\b(\d{1,4})\s*(?:comprimidos|capsulas|cápsulas|cp|comp|unidades|gotas|ml)\b",

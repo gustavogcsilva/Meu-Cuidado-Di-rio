@@ -430,7 +430,7 @@ export function PharmacistChatModal({
                               {item.ondeComprarOnline.map((pharma: OnlinePharmacyLink, pIdx: number) => (
                                 <a
                                   key={pIdx}
-                                  href={pharma.urlBusca}
+                                  href={pharma.urlBusca?.startsWith("https://") ? pharma.urlBusca : "#"}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/80 p-2 text-xs transition hover:border-forest hover:bg-mint/30"
@@ -483,9 +483,13 @@ export function PharmacistChatModal({
                                 </span>
                               </div>
                               <a
-                                href={farma.googleMapsUrl || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                                  farma.nome + " " + (farma.endereco || "")
-                                )}`}
+                                href={
+                                  farma.googleMapsUrl?.startsWith("https://")
+                                    ? farma.googleMapsUrl
+                                    : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                                        farma.nome + " " + (farma.endereco || ""),
+                                      )}`
+                                }
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-bold text-forest hover:bg-mint"

@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import ipaddress
 import logging
+import re
+import socket
+import urllib.parse
 from datetime import date, datetime, time, timedelta, timezone
 
 import httpx
@@ -27,6 +31,64 @@ TRIMESTRAL_REEVALUATION_MESSAGE = (
     "🩺 Você completou 3 meses de uso contínuo desta medicação. "
     "Agende uma consulta médica para reavaliar a necessidade e a dosagem atual."
 )
+
+BLOCKED_HOSTNAMES = {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
+
+
+def validate_webhook_url(url: str) -> str:
+    """Valida URL de webhook contra SSRF: exige HTTPS, hostname público e bloqueia IPs privados/loopback/metadata."""
+    cleaned = (url or "").strip()
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError("Webhook inválido: apenas URLs HTTPS com domínio público são permitidas.")
+
+    hostname = parsed.hostname.lower().rstrip(".")
+    if hostname in BLOCKED_HOSTNAMES or hostname.endswith((".local", ".internal", ".localhost")):
+        raise ValueError("Webhook bloqueado: destino interno/local não permitido.")
+
+    settings = get_settings()
+    if settings.allowed_webhook_hosts:
+        allowed = {h.lower().strip() for h in settings.allowed_webhook_hosts}
+        if hostname not in allowed:
+            raise ValueError("Webhook bloqueado: domínio fora da allowlist configurada.")
+
+    # Verifica se é IP literal
+    try:
+        ip_obj = ipaddress.ip_address(hostname)
+        if not ip_obj.is_global:
+            raise ValueError("Webhook bloqueado: endereço IP privado ou reservado não permitido.")
+        return cleaned
+    except ValueError as exc:
+        if "Webhook bloqueado" in str(exc):
+            raise
+
+    # Resolve DNS para prevenir SSRF para redes privadas/metadata
+    try:
+        addr_infos = socket.getaddrinfo(hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        # Se DNS indisponível no ambiente, bloqueia apenas se não parecer domínio público válido
+        if "." not in hostname:
+            raise ValueError("Webhook inválido: hostname sem domínio público.")
+        return cleaned
+
+    for info in addr_infos:
+        resolved_ip = info[4][0]
+        ip_obj = ipaddress.ip_address(resolved_ip)
+        if not ip_obj.is_global:
+            raise ValueError("Webhook bloqueado: o domínio resolve para um endereço IP interno/reservado.")
+
+    return cleaned
+
+
+def _escape_ics_text(value: str) -> str:
+    """Escapa texto conforme RFC 5545 §3.3.11 e previne injeção de linhas/propriedades CRLF."""
+    sanitized = (value or "").replace("\r\n", "\n").replace("\r", "\n")
+    sanitized = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", sanitized)
+    sanitized = sanitized.replace("\\", "\\\\")
+    sanitized = sanitized.replace(";", "\\;")
+    sanitized = sanitized.replace(",", "\\,")
+    sanitized = sanitized.replace("\n", "\\n")
+    return sanitized
 
 
 def _format_dose_unit(qtd: float, unidade: str) -> str:
@@ -68,9 +130,11 @@ class AlertAutomatorService:
             self._started = False
 
     def register_subscription(self, sub: PushWebhookSubscriptionRequest) -> int:
+        validated_endpoint = validate_webhook_url(sub.endpoint)
+        sub_copy = sub.model_copy(update={"endpoint": validated_endpoint})
         existing_endpoints = {item.endpoint for item in self.subscriptions}
-        if sub.endpoint not in existing_endpoints:
-            self.subscriptions.append(sub)
+        if sub_copy.endpoint not in existing_endpoints:
+            self.subscriptions.append(sub_copy)
         return len(self.subscriptions)
 
     def _heartbeat_dispatch(self) -> None:
@@ -85,10 +149,18 @@ class AlertAutomatorService:
     ) -> bool:
         settings = get_settings()
         target_url = webhook_url or settings.default_webhook_url
-        targets = [target_url] if target_url else []
+        raw_targets = [target_url] if target_url else []
         for sub in self.subscriptions:
-            if sub.endpoint.startswith("http"):
-                targets.append(sub.endpoint)
+            raw_targets.append(sub.endpoint)
+
+        targets: list[str] = []
+        for candidate in set(raw_targets):
+            if not candidate:
+                continue
+            try:
+                targets.append(validate_webhook_url(candidate))
+            except ValueError as exc:
+                logger.warning("Destino de webhook ignorado por segurança: %s", exc)
 
         if not targets or not alerts:
             return False
@@ -100,13 +172,18 @@ class AlertAutomatorService:
             "alertas": [a.model_dump() for a in alerts],
         }
         success = False
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            for url in set(targets):
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+            for url in targets:
+                safe_host = urllib.parse.urlparse(url).hostname or "destino-desconhecido"
                 try:
                     await client.post(url, json=payload)
                     success = True
                 except Exception as exc:
-                    logger.warning("Falha ao disparar webhook para %s: %s", url, exc)
+                    logger.warning(
+                        "Falha ao disparar webhook para host %s (%s).",
+                        safe_host,
+                        type(exc).__name__,
+                    )
         return success
 
     def evaluate_medications(
@@ -301,7 +378,7 @@ class AlertAutomatorService:
         )
 
     def generate_ics_calendar(self, medications: list[MedicationCreate]) -> str:
-        """Gera arquivo iCalendar (.ics) prefixado com o nome do Perfil (ex: 💊 [Filho] 08:00 - Dipirona 15 gotas)."""
+        """Gera arquivo iCalendar (.ics) RFC 5545 com fuso America/Recife, escape seguro e RRULE correta."""
         now_str = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         lines = [
             "BEGIN:VCALENDAR",
@@ -310,41 +387,56 @@ class AlertAutomatorService:
             "CALSCALE:GREGORIAN",
             "METHOD:PUBLISH",
             "X-WR-CALNAME:Meu Cuidado Diário — Família",
+            "X-WR-TIMEZONE:America/Recife",
+            "BEGIN:VTIMEZONE",
+            "TZID:America/Recife",
+            "BEGIN:STANDARD",
+            "DTSTART:19700101T000000",
+            "TZOFFSETFROM:-0300",
+            "TZOFFSETTO:-0300",
+            "TZNAME:BRT",
+            "END:STANDARD",
+            "END:VTIMEZONE",
         ]
 
         for idx, med in enumerate(medications):
             if not med.ativo:
                 continue
 
-            perfil_nome = (med.perfilNome or "Eu").strip()
-            dose_label = _format_dose_unit(med.quantidadePorDose, med.unidade.value)
+            perfil_nome_safe = _escape_ics_text((med.perfilNome or "Eu").strip())
+            med_nome_safe = _escape_ics_text(med.nome.strip())
+            med_dosagem_safe = _escape_ics_text(med.dosagem.strip())
+            dose_label = _escape_ics_text(_format_dose_unit(med.quantidadePorDose, med.unidade.value))
 
             for horario in med.horarios:
                 try:
                     hh, mm = [int(x) for x in horario.split(":")[:2]]
                 except Exception:
                     hh, mm = 8, 0
+                hh_mm_uid = f"{hh:02d}{mm:02d}"
                 dt_start = datetime.combine(med.dataInicio, time(hour=hh, minute=mm)).strftime(
                     "%Y%m%dT%H%M%S"
                 )
                 rrule = (
                     "RRULE:FREQ=DAILY"
                     if med.tipo == MedicationType.CONTINUO or not med.duracaoDias
-                    else f"RRULE:FREQ=DAILY;COUNT={med.duracaoDias * max(1, len(med.horarios))}"
+                    else f"RRULE:FREQ=DAILY;COUNT={med.duracaoDias}"
                 )
-                summary_line = f"💊 [{perfil_nome}] {horario} - {med.nome} {dose_label} ({med.dosagem})"
+                summary_line = f"💊 [{perfil_nome_safe}] {hh:02d}:{mm:02d} - {med_nome_safe} {dose_label} ({med_dosagem_safe})"
+                desc_line = _escape_ics_text(
+                    f"Paciente: {(med.perfilNome or 'Eu').strip()} | Tomar de {med.intervaloHoras} em {med.intervaloHoras} horas "
+                    f"{'durante ' + str(med.duracaoDias) + ' dias' if med.duracaoDias else '(Uso Contínuo)'}."
+                )
                 lines.extend(
                     [
                         "BEGIN:VEVENT",
-                        f"UID:dose-p{med.profileId}-{idx}-{horario.replace(':', '')}@meucuidadodiario.local",
+                        f"UID:dose-p{med.profileId}-{idx}-{hh_mm_uid}@meucuidadodiario.local",
                         f"DTSTAMP:{now_str}",
-                        f"DTSTART:{dt_start}",
+                        f"DTSTART;TZID=America/Recife:{dt_start}",
+                        "DURATION:PT15M",
                         rrule,
                         f"SUMMARY:{summary_line}",
-                        (
-                            f"DESCRIPTION:Paciente: {perfil_nome} | Tomar de {med.intervaloHoras} em {med.intervaloHoras} horas "
-                            f"{'durante ' + str(med.duracaoDias) + ' dias' if med.duracaoDias else '(Uso Contínuo)'}."
-                        ),
+                        f"DESCRIPTION:{desc_line}",
                         "END:VEVENT",
                     ]
                 )
@@ -360,10 +452,11 @@ class AlertAutomatorService:
                         "BEGIN:VEVENT",
                         f"UID:reavaliacao-90d-p{med.profileId}-{idx}@meucuidadodiario.local",
                         f"DTSTAMP:{now_str}",
-                        f"DTSTART:{dt_90}",
+                        f"DTSTART;TZID=America/Recife:{dt_90}",
+                        "DURATION:PT30M",
                         "RRULE:FREQ=DAILY;INTERVAL=90",
-                        f"SUMMARY:🩺 [{perfil_nome}] Reavaliação 3 Meses (90 dias) — {med.nome}",
-                        f"DESCRIPTION:{TRIMESTRAL_REEVALUATION_MESSAGE}",
+                        f"SUMMARY:🩺 [{perfil_nome_safe}] Reavaliação 3 Meses (90 dias) — {med_nome_safe}",
+                        f"DESCRIPTION:{_escape_ics_text(TRIMESTRAL_REEVALUATION_MESSAGE)}",
                         "END:VEVENT",
                     ]
                 )

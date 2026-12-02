@@ -247,6 +247,11 @@ function App() {
     return alertsQueue.filter((a) => a.profileId === selectedProfileId);
   }, [alertsQueue, selectedProfileId]);
 
+  const visibleChatHistory = useMemo(() => {
+    if (selectedProfileId === "all") return chatHistory;
+    return chatHistory.filter((entry) => entry.profileId === selectedProfileId);
+  }, [chatHistory, selectedProfileId]);
+
   const chronologicalFamilySchedule = useMemo(() => {
     const items: {
       horario: string;
@@ -517,6 +522,14 @@ function App() {
         outrosMedicamentos: outrosNomes,
         perfil: targetProfile,
       });
+
+      if (scanned.identificado === false || scanned.confianca < 0.5 || !scanned.nome.trim()) {
+        setShowNewMedPanel(true);
+        setMessage(
+          "⚠️ Não foi possível identificar o medicamento com confiança suficiente na imagem. Preencha os dados manualmente conferindo a receita médica.",
+        );
+        return;
+      }
 
       const condTratamento =
         targetProfile?.condicaoClinica || scanned.condicaoSugerida || "Acompanhamento Clínico";
@@ -1147,9 +1160,9 @@ function App() {
               </button>
             </div>
 
-            {chatHistory.length > 0 && (
+            {visibleChatHistory.length > 0 && (
               <div className="mt-3 max-h-52 space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3 text-xs">
-                {chatHistory.map((entry, idx) => (
+                {visibleChatHistory.map((entry, idx) => (
                   <div
                     key={entry.id ?? idx}
                     className={`rounded-xl p-2.5 ${

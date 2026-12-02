@@ -77,6 +77,7 @@ export interface ChatHistoryEntry {
 }
 
 export interface BoxScanResult {
+  identificado?: boolean;
   nome: string;
   dosagem: string;
   unidade: MedicationUnit;

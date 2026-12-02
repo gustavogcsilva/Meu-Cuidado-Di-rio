@@ -41,6 +41,9 @@ export interface IStorageRepository {
   getChatHistory(profileId?: number, limit?: number): Promise<ChatHistoryEntry[]>;
   addChatEntry(entry: Omit<ChatHistoryEntry, "id">): Promise<number>;
   clearChatHistory(profileId?: number): Promise<void>;
+
+  // --- LGPD (Eliminação total de dados locais) ---
+  clearAllLocalData(): Promise<void>;
 }
 
 export class DexieStorageRepository implements IStorageRepository {
@@ -110,11 +113,18 @@ export class DexieStorageRepository implements IStorageRepository {
     const timestamp = dataHoraIso || new Date().toISOString();
     return database.transaction("rw", database.medications, database.dose_logs, async () => {
       const med = await database.medications.get(medicationId);
-      if (med) {
-        const step = med.quantidadePorDose || 1;
-        const newStock = Math.max(0, Number((med.estoqueAtual - step).toFixed(2)));
-        await database.medications.update(medicationId, { estoqueAtual: newStock });
+      if (!med) {
+        throw new Error("Medicamento não encontrado para registro de dose.");
       }
+      if (med.profileId !== profileId) {
+        throw new Error("Isolamento de perfil violado: medicamento pertence a outro perfil.");
+      }
+      if (med.estoqueAtual <= 0) {
+        throw new Error("Estoque zerado: realize a reposição antes de registrar nova dose.");
+      }
+      const step = med.quantidadePorDose || 1;
+      const newStock = Math.max(0, Number((med.estoqueAtual - step).toFixed(2)));
+      await database.medications.update(medicationId, { estoqueAtual: newStock });
       return database.dose_logs.add({
         profileId,
         medicationId,
@@ -149,6 +159,19 @@ export class DexieStorageRepository implements IStorageRepository {
     } else {
       await database.chat_history.clear();
     }
+  }
+
+  async clearAllLocalData(): Promise<void> {
+    await database.transaction(
+      "rw",
+      [database.profiles, database.medications, database.dose_logs, database.chat_history],
+      async () => {
+        await database.dose_logs.clear();
+        await database.chat_history.clear();
+        await database.medications.clear();
+        await database.profiles.clear();
+      },
+    );
   }
 }
 

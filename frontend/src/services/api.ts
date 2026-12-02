@@ -604,7 +604,36 @@ export async function scanMedicationBox(options: {
   }
 
   const signal = `${options.hint ?? ""} ${options.file?.name ?? ""}`.trim();
-  const profile = matchLocalProfile(signal) ?? LOCAL_PROFILES.clonazepam;
+  const profile = matchLocalProfile(signal);
+  if (!profile) {
+    return {
+      identificado: false,
+      nome: "",
+      dosagem: "",
+      unidade: "comprimido",
+      quantidadePorDoseSugerida: 1,
+      quantidadeComprimidos: 0,
+      controlado: false,
+      tipoReceita: "simples",
+      origemSugerida: "emergencia",
+      condicaoSugerida: options.perfil?.condicaoClinica ?? null,
+      tipoSugerido: "temporario",
+      intervaloHorasSugerido: 8,
+      horariosSugeridos: ["08:00"],
+      alertaEstoqueMinimoSugerido: 5,
+      confianca: 0,
+      resumoBula: {
+        paraQueServe:
+          "Não foi possível identificar o medicamento automaticamente. Preencha o nome, dosagem e posologia manualmente conferindo a receita.",
+        alertasPrincipais: [
+          "Baixa confiança na leitura automática: revise todos os campos manualmente antes de salvar.",
+        ],
+        interacoes: [],
+        efeitosColaterais: [],
+        tarja: "Não identificado — preenchimento manual obrigatório",
+      },
+    };
+  }
   const qtyMatch = signal.match(/\b(\d{1,4})\s*(?:comprimidos|cp|comp|unidades|gotas|ml)\b/i);
   const quantidade = qtyMatch ? Number(qtyMatch[1]) : profile.quantidadeComprimidos;
   const condSugerida = options.perfil?.condicaoClinica || profile.condicaoSugerida;
@@ -998,6 +1027,17 @@ export async function syncBackendAlerts(
   };
 }
 
+export function escapeIcsText(value: string): string {
+  return (value ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+    .replace(/\\/g, "\\\\")
+    .replace(/;/g, "\\;")
+    .replace(/,/g, "\\,")
+    .replace(/\n/g, "\\n");
+}
+
 export function buildIcsCalendarString(
   medications: Medication[],
   profiles: PatientProfile[],
@@ -1015,30 +1055,47 @@ export function buildIcsCalendarString(
     "CALSCALE:GREGORIAN",
     "METHOD:PUBLISH",
     "X-WR-CALNAME:Meu Cuidado Diário — Família",
+    "X-WR-TIMEZONE:America/Recife",
+    "BEGIN:VTIMEZONE",
+    "TZID:America/Recife",
+    "BEGIN:STANDARD",
+    "DTSTART:19700101T000000",
+    "TZOFFSETFROM:-0300",
+    "TZOFFSETTO:-0300",
+    "TZNAME:BRT",
+    "END:STANDARD",
+    "END:VTIMEZONE",
   ];
 
   medications.forEach((med, idx) => {
     if (!med.ativo) return;
-    const perfilNome = profileMap.get(med.profileId) ?? "Eu";
-    const doseLabel = formatDoseLabel(med.quantidadePorDose || 1, med.unidade || "comprimido");
+    const perfilNomeRaw = profileMap.get(med.profileId) ?? "Eu";
+    const perfilNome = escapeIcsText(perfilNomeRaw);
+    const medNome = escapeIcsText(med.nome);
+    const medDosagem = escapeIcsText(med.dosagem);
+    const doseLabel = escapeIcsText(
+      formatDoseLabel(med.quantidadePorDose || 1, med.unidade || "comprimido"),
+    );
     const baseDate = med.dataInicio.replace(/-/g, "");
 
     med.horarios.forEach((h) => {
-      const hhmm = h.replace(":", "") + "00";
+      const hhmm = h.replace(/[^0-9]/g, "").padEnd(4, "0").slice(0, 4) + "00";
+      const descRaw = `Paciente: [${perfilNomeRaw}] | ${formatIntervalSummary(
+        med.intervaloHoras,
+        med.tipo,
+        med.duracaoDias,
+      )}${med.condicaoTratamento ? ` | Tratamento: ${med.condicaoTratamento}` : ""}.`;
       lines.push(
         "BEGIN:VEVENT",
         `UID:dose-p${med.profileId}-${idx}-${hhmm}@meucuidadodiario.local`,
         `DTSTAMP:${nowStr}`,
-        `DTSTART:${baseDate}T${hhmm}`,
+        `DTSTART;TZID=America/Recife:${baseDate}T${hhmm}`,
+        "DURATION:PT15M",
         med.tipo === "continuo" || !med.duracaoDias
           ? "RRULE:FREQ=DAILY"
-          : `RRULE:FREQ=DAILY;COUNT=${med.duracaoDias * Math.max(1, med.horarios.length)}`,
-        `SUMMARY:💊 [${perfilNome}] ${h} - ${med.nome} ${doseLabel} (${med.dosagem})`,
-        `DESCRIPTION:Paciente: [${perfilNome}] | ${formatIntervalSummary(
-          med.intervaloHoras,
-          med.tipo,
-          med.duracaoDias,
-        )}${med.condicaoTratamento ? ` | Tratamento: ${med.condicaoTratamento}` : ""}.`,
+          : `RRULE:FREQ=DAILY;COUNT=${med.duracaoDias}`,
+        `SUMMARY:💊 [${perfilNome}] ${escapeIcsText(h)} - ${medNome} ${doseLabel} (${medDosagem})`,
+        `DESCRIPTION:${escapeIcsText(descRaw)}`,
         "END:VEVENT",
       );
     });
@@ -1051,10 +1108,11 @@ export function buildIcsCalendarString(
         "BEGIN:VEVENT",
         `UID:reavaliacao-90d-p${med.profileId}-${idx}@meucuidadodiario.local`,
         `DTSTAMP:${nowStr}`,
-        `DTSTART:${d90Str}T090000`,
+        `DTSTART;TZID=America/Recife:${d90Str}T090000`,
+        "DURATION:PT30M",
         "RRULE:FREQ=DAILY;INTERVAL=90",
-        `SUMMARY:🩺 [${perfilNome}] Reavaliação Médica 3 Meses (90 dias) — ${med.nome}`,
-        `DESCRIPTION:${TRIMESTRAL_ALERT_TEXT}`,
+        `SUMMARY:🩺 [${perfilNome}] Reavaliação Médica 3 Meses (90 dias) — ${medNome}`,
+        `DESCRIPTION:${escapeIcsText(TRIMESTRAL_ALERT_TEXT)}`,
         "END:VEVENT",
       );
     }

@@ -21,6 +21,106 @@ interface PharmacyMiniMapProps {
   onSearchByQuery: (query: string) => void;
 }
 
+function sanitizeHttpsUrl(rawUrl: string | undefined | null): string {
+  if (!rawUrl) return "#";
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    // URL inválida
+  }
+  return "#";
+}
+
+function buildSafePharmacyPopupElement(farmacia: NearbyPharmacy): HTMLElement {
+  const wrapper = document.createElement("div");
+  wrapper.style.fontFamily = "sans-serif";
+  wrapper.style.minWidth = "190px";
+  wrapper.style.lineHeight = "1.4";
+
+  const titleEl = document.createElement("div");
+  titleEl.style.fontWeight = "800";
+  titleEl.style.fontSize = "13px";
+  titleEl.style.color = "#1d302c";
+  titleEl.textContent = farmacia.nome;
+  wrapper.appendChild(titleEl);
+
+  const distEl = document.createElement("div");
+  distEl.style.fontSize = "11px";
+  distEl.style.color = "#246b59";
+  distEl.style.fontWeight = "700";
+  distEl.style.marginTop = "2px";
+  distEl.textContent = `📏 Distância: ${farmacia.distanciaFormatada} (${farmacia.distanciaMetros} m)`;
+  wrapper.appendChild(distEl);
+
+  const addrEl = document.createElement("div");
+  addrEl.style.fontSize = "11px";
+  addrEl.style.color = "#555";
+  addrEl.style.marginTop = "3px";
+  addrEl.textContent = farmacia.endereco;
+  wrapper.appendChild(addrEl);
+
+  if (farmacia.telefone) {
+    const phoneEl = document.createElement("div");
+    phoneEl.style.fontSize = "11px";
+    phoneEl.style.color = "#333";
+    phoneEl.style.marginTop = "2px";
+    phoneEl.textContent = `📞 ${farmacia.telefone}`;
+    wrapper.appendChild(phoneEl);
+  }
+
+  const actionsEl = document.createElement("div");
+  actionsEl.style.marginTop = "8px";
+  actionsEl.style.display = "flex";
+  actionsEl.style.gap = "6px";
+
+  const googleSafe = sanitizeHttpsUrl(farmacia.googleMapsUrl);
+  if (googleSafe !== "#") {
+    const gLink = document.createElement("a");
+    gLink.href = googleSafe;
+    gLink.target = "_blank";
+    gLink.rel = "noopener noreferrer";
+    gLink.style.flex = "1";
+    gLink.style.textAlign = "center";
+    gLink.style.background = "#246b59";
+    gLink.style.color = "#fff";
+    gLink.style.textDecoration = "none";
+    gLink.style.padding = "5px 8px";
+    gLink.style.borderRadius = "7px";
+    gLink.style.fontSize = "11px";
+    gLink.style.fontWeight = "700";
+    gLink.textContent = "🧭 Traçar Rota (Google)";
+    actionsEl.appendChild(gLink);
+  }
+
+  const appleSafe = sanitizeHttpsUrl(farmacia.appleMapsUrl);
+  if (appleSafe !== "#") {
+    const aLink = document.createElement("a");
+    aLink.href = appleSafe;
+    aLink.target = "_blank";
+    aLink.rel = "noopener noreferrer";
+    aLink.style.textAlign = "center";
+    aLink.style.background = "#f1f5f9";
+    aLink.style.color = "#1e293b";
+    aLink.style.textDecoration = "none";
+    aLink.style.padding = "5px 8px";
+    aLink.style.borderRadius = "7px";
+    aLink.style.fontSize = "11px";
+    aLink.style.fontWeight = "700";
+    aLink.style.border = "1px solid #cbd5e1";
+    aLink.textContent = "Apple";
+    actionsEl.appendChild(aLink);
+  }
+
+  if (actionsEl.childNodes.length > 0) {
+    wrapper.appendChild(actionsEl);
+  }
+
+  return wrapper;
+}
+
 export function PharmacyMiniMap({
   pharmaciesData,
   isLoading,
@@ -117,33 +217,10 @@ export function PharmacyMiniMap({
         popupAnchor: [0, -14],
       });
 
-      const popupHtml = `
-        <div style="font-family:sans-serif;min-width:190px;line-height:1.4;">
-          <div style="font-weight:800;font-size:13px;color:#1d302c;">${farmacia.nome}</div>
-          <div style="font-size:11px;color:#246b59;font-weight:700;margin-top:2px;">
-            📏 Distância: ${farmacia.distanciaFormatada} (${farmacia.distanciaMetros} m)
-          </div>
-          <div style="font-size:11px;color:#555;margin-top:3px;">${farmacia.endereco}</div>
-          ${
-            farmacia.telefone
-              ? `<div style="font-size:11px;color:#333;margin-top:2px;">📞 ${farmacia.telefone}</div>`
-              : ""
-          }
-          <div style="margin-top:8px;display:flex;gap:6px;">
-            <a href="${farmacia.googleMapsUrl}" target="_blank" rel="noopener noreferrer"
-               style="flex:1;text-align:center;background:#246b59;color:#fff;text-decoration:none;padding:5px 8px;border-radius:7px;font-size:11px;font-weight:700;">
-              🧭 Traçar Rota (Google)
-            </a>
-            <a href="${farmacia.appleMapsUrl}" target="_blank" rel="noopener noreferrer"
-               style="text-align:center;background:#f1f5f9;color:#1e293b;text-decoration:none;padding:5px 8px;border-radius:7px;font-size:11px;font-weight:700;border:1px solid #cbd5e1;">
-              Apple
-            </a>
-          </div>
-        </div>
-      `;
+      const popupElement = buildSafePharmacyPopupElement(farmacia);
 
       const marker = L.marker([farmacia.lat, farmacia.lng], { icon: pharmacyIcon })
-        .bindPopup(popupHtml)
+        .bindPopup(popupElement)
         .addTo(layerGroup);
 
       marker.on("click", () => {
@@ -314,7 +391,7 @@ export function PharmacyMiniMap({
                   onClick={(e) => e.stopPropagation()}
                 >
                   <a
-                    href={farmacia.googleMapsUrl}
+                    href={sanitizeHttpsUrl(farmacia.googleMapsUrl)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-forest px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-emerald-900"
@@ -324,7 +401,7 @@ export function PharmacyMiniMap({
                     🧭 Traçar Rota (Google)
                   </a>
                   <a
-                    href={farmacia.appleMapsUrl}
+                    href={sanitizeHttpsUrl(farmacia.appleMapsUrl)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 transition hover:bg-slate-100"

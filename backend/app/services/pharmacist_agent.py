@@ -74,17 +74,27 @@ def build_online_pharmacy_links(nome: str, controlado: bool) -> list[OnlinePharm
     ]
 
 
+MAX_PDF_PAGES = 10
+MAX_PDF_CHARS = 50_000
+
+
 def extract_text_from_pdf(pdf_bytes: bytes) -> str:
     try:
         reader = PdfReader(io.BytesIO(pdf_bytes))
         texts: list[str] = []
-        for page in reader.pages:
+        total_chars = 0
+        for page in reader.pages[:MAX_PDF_PAGES]:
             t = page.extract_text()
             if t:
-                texts.append(t)
+                remaining = MAX_PDF_CHARS - total_chars
+                if remaining <= 0:
+                    break
+                chunk = t[:remaining]
+                texts.append(chunk)
+                total_chars += len(chunk)
         return "\n".join(texts)
     except Exception as exc:
-        logger.warning("Falha ao extrair texto do PDF com pypdf: %s", exc)
+        logger.warning("Falha ao extrair texto do PDF (%s).", type(exc).__name__)
         return ""
 
 
